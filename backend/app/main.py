@@ -12,14 +12,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import i18n_template as tpl
+from . import layout_service as layout
 from . import services as svc
 from .config import LANGUAGES, PREFILL_STRATEGIES
 from .database import Base, engine, get_db
 from .models import EventLog, MessageKey, ReleaseBatch, ReleaseItem, User
 from .schemas import (
+    CheckBatchIn,
+    IssueDecisionIn,
     KeyCreateIn,
     KeyUpdateIn,
     LoginIn,
+    PositionIn,
+    PositionUpdateIn,
     PrefillIn,
     ReleaseCreateIn,
     RenderIn,
@@ -361,6 +366,118 @@ def sample_page(
         "items": rendered,
         "errors": errors,
     }
+
+
+# ---------- 本地化界面适配核查 ----------
+
+@app.get("/api/layout/positions")
+def layout_positions(
+    page_code: str | None = None,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    return layout.list_positions(db, page_code)
+
+
+@app.post("/api/layout/positions", status_code=201)
+def layout_position_create(
+    payload: PositionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if "pm" not in user.role.split(","):
+        raise HTTPException(403, "设计位置由产品经理（pm）登记")
+    return layout.create_position(db, user.username, payload.model_dump())
+
+
+@app.patch("/api/layout/positions/{position_id}")
+def layout_position_update(
+    position_id: int,
+    payload: PositionUpdateIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if "pm" not in user.role.split(","):
+        raise HTTPException(403, "设计位置约束由产品经理（pm）调整")
+    return layout.update_position(db, user.username, position_id, payload.model_dump())
+
+
+@app.delete("/api/layout/positions/{position_id}")
+def layout_position_delete(
+    position_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if "pm" not in user.role.split(","):
+        raise HTTPException(403, "只有产品经理（pm）可以删除设计位置")
+    return layout.delete_position(db, user.username, position_id)
+
+
+@app.get("/api/layout/preview")
+def layout_preview(
+    language: str,
+    page_code: str | None = None,
+    variables: str | None = None,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """逐位置返回当前采用稿在给定语言/变量下的实际渲染文本（同一键的多个位置分别返回）。"""
+    try:
+        vars_dict = json.loads(variables) if variables else {}
+    except json.JSONDecodeError:
+        raise HTTPException(422, "variables 必须是 JSON 对象字符串")
+    return layout.preview(db, language, vars_dict, page_code)
+
+
+@app.post("/api/layout/checks")
+def layout_report_checks(
+    payload: CheckBatchIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """运行页把真实 DOM 测量值逐位置上报；越界自动开/更新问题单。"""
+    return layout.report_checks(db, user.username, [c.model_dump() for c in payload.checks])
+
+
+@app.get("/api/layout/checks")
+def layout_list_checks(
+    position_id: int | None = None,
+    language: str | None = None,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    return layout.list_checks(db, position_id, language)
+
+
+@app.get("/api/layout/issues")
+def layout_issues(
+    language: str | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    return layout.list_issues(db, language, status)
+
+
+@app.post("/api/layout/issues/{issue_id}/decision")
+def layout_decide_issue(
+    issue_id: int,
+    payload: IssueDecisionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if "reviewer" not in user.role.split(","):
+        raise HTTPException(403, "问题单办理（改译/设计调整/有范围接受）由审核人执行")
+    return layout.decide_issue(db, user.username, issue_id, payload.model_dump())
+
+
+@app.get("/api/layout/gate/{language}")
+def layout_gate(
+    language: str,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return layout.gate_status(db, language)
 
 
 # ---------- 审计日志 ----------

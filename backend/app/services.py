@@ -527,6 +527,11 @@ def list_suggestions(db: Session, language: str) -> list[dict[str, Any]]:
 def create_release(db: Session, actor: User, language: str) -> dict[str, Any]:
     if language not in LANGUAGES:
         raise ServiceError(422, f"不支持的目标语言 {language}")
+    # 界面适配核查门禁：存在设计位置时，每个位置在当前采用稿上必须有通过核查或有效接受。
+    # 函数内导入避免与 layout_service 的模块级循环依赖。
+    from .layout_service import assert_gate
+
+    assert_gate(db, language)
     keys = list(
         db.scalars(
             select(MessageKey)

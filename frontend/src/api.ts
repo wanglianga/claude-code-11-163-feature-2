@@ -1,5 +1,11 @@
 import type {
   EventRow,
+  LayoutCheckDto,
+  LayoutCheckReport,
+  LayoutGate,
+  LayoutIssueDto,
+  LayoutPositionDto,
+  LayoutPreview,
   LoginUser,
   MessageKeyDto,
   PrefillResult,
@@ -157,4 +163,65 @@ export const api = {
     ),
 
   events: (limit = 100) => request<EventRow[]>(`/api/events?limit=${limit}`),
+
+  // —— 本地化界面适配核查 ——
+  layoutPositions: (pageCode?: string) =>
+    request<LayoutPositionDto[]>(
+      `/api/layout/positions${pageCode ? `?page_code=${pageCode}` : ''}`,
+    ),
+  createPosition: (payload: unknown) =>
+    request<LayoutPositionDto>('/api/layout/positions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePosition: (id: number, payload: unknown) =>
+    request<LayoutPositionDto>(`/api/layout/positions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deletePosition: (id: number) =>
+    request<{ is_deleted: boolean }>(`/api/layout/positions/${id}`, { method: 'DELETE' }),
+  layoutPreview: (
+    language: string,
+    variables: Record<string, unknown>,
+    pageCode?: string,
+  ) => {
+    const q = new URLSearchParams({ language, variables: JSON.stringify(variables) })
+    if (pageCode) q.set('page_code', pageCode)
+    return request<LayoutPreview>(`/api/layout/preview?${q.toString()}`)
+  },
+  reportChecks: (checks: LayoutCheckReport[]) =>
+    request<{ checks: LayoutCheckDto[]; issue_ids: number[] }>('/api/layout/checks', {
+      method: 'POST',
+      body: JSON.stringify({ checks }),
+    }),
+  layoutChecks: (positionId?: number, language?: string) => {
+    const q = new URLSearchParams()
+    if (positionId != null) q.set('position_id', String(positionId))
+    if (language) q.set('language', language)
+    const qs = q.toString()
+    return request<LayoutCheckDto[]>(`/api/layout/checks${qs ? `?${qs}` : ''}`)
+  },
+  layoutIssues: (language?: string, status?: string) => {
+    const q = new URLSearchParams()
+    if (language) q.set('language', language)
+    if (status) q.set('status', status)
+    const qs = q.toString()
+    return request<LayoutIssueDto[]>(`/api/layout/issues${qs ? `?${qs}` : ''}`)
+  },
+  decideIssue: (
+    issueId: number,
+    payload: {
+      action: 'retranslate' | 'design_change' | 'accept'
+      comment?: string
+      acceptance_reason?: string
+      evidence_note?: string
+    },
+  ) =>
+    request<LayoutIssueDto>(`/api/layout/issues/${issueId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  layoutGate: (language: string) =>
+    request<LayoutGate>(`/api/layout/gate/${language}`),
 }

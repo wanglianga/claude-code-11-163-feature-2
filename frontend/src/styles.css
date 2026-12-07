@@ -143,3 +143,51 @@ tr:hover td { background: #f8faff; }
 .notice.warn { background: #fff6e5; color: var(--warn); }
 .notice.err { background: #fdecec; color: var(--danger); }
 .notice.ok { background: #e8f7ef; color: var(--ok); }
+
+/* ---------- 本地化界面适配核查 ---------- */
+.lp-runner { display: flex; flex-direction: column; gap: 14px; }
+.lp-viewport-hint {
+  font-size: 12px; color: var(--muted); background: #f6f8fc;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+.lp-widen { color: var(--warn); font-weight: 600; }
+.lp-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: #fafbfd; }
+.lp-item.has-finding { border-color: #e8b4b4; background: #fff8f8; }
+.lp-item-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.lp-frame {
+  overflow: auto; border: 1px dashed #b9c4da; border-radius: 8px;
+  background: #fff; padding: 6px; display: flex; flex-direction: column; gap: 4px;
+}
+.lp-cell {
+  position: relative; border: 1px solid #e3e8f2; border-radius: 6px;
+  background: #f8faff; display: flex; align-items: center;
+  font-size: 14px; line-height: 32px;
+}
+.lp-cell.p-full { white-space: nowrap; overflow: hidden; }
+.lp-cell.p-wrap { white-space: normal; word-break: break-all; overflow: hidden; }
+.lp-cell.p-ellipsis { white-space: nowrap; overflow: hidden; }
+.lp-cell.p-ellipsis > span:first-child {
+  display: block; width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.lp-cell > span:first-child:focus-visible { outline: 2px solid var(--primary); border-radius: 4px; }
+.mono8-text { display: inline-block; }
+.mono8-char {
+  display: inline-block; width: 8px; height: 32px; line-height: 32px;
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 8px;
+  text-align: center; overflow: visible; white-space: pre;
+}
+.mono8-ellipsis { color: var(--danger); font-weight: 700; }
+.actual-text { font-family: inherit; font-size: 14px; line-height: 32px; white-space: nowrap; }
+.lp-tooltip {
+  position: absolute; z-index: 30; top: 100%; left: 0; margin-top: 4px;
+  background: #17203a; color: #fff; font-size: 13px; line-height: 1.5;
+  padding: 8px 10px; border-radius: 8px; max-width: 620px; white-space: normal;
+  box-shadow: 0 10px 24px rgba(20, 30, 60, .25);
+}
+.lp-probe {
+  position: absolute; left: -99999px; top: -99999px;
+  display: inline-block; white-space: pre; visibility: hidden; pointer-events: none;
+}
+.lp-measure { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); align-items: center; }
+.lp-measure b { color: var(--text); }
+tr.issue-open td { background: #fff7f7; }

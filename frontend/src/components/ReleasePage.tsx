@@ -10,6 +10,7 @@ export default function ReleasePage() {
   const [batches, setBatches] = useState<ReleaseBatch[]>([])
   const [detail, setDetail] = useState<ReleaseBatch | null>(null)
   const [pkg, setPkg] = useState<Awaited<ReturnType<typeof api.releasePackage>> | null>(null)
+  const [gate, setGate] = useState<Awaited<ReturnType<typeof api.layoutGate>> | null>(null)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
 
@@ -17,9 +18,21 @@ export default function ReleasePage() {
     setBatches(await api.listReleases())
   }, [])
 
+  const loadGate = useCallback(async () => {
+    try {
+      setGate(await api.layoutGate(language))
+    } catch {
+      setGate(null)
+    }
+  }, [language])
+
   useEffect(() => {
     load().catch((e) => setError(e.message))
   }, [load])
+
+  useEffect(() => {
+    loadGate()
+  }, [loadGate])
 
   async function createBatch() {
     setError('')
@@ -30,9 +43,11 @@ export default function ReleasePage() {
         `批次 ${batch.batch_no} 已生成：已批 ${batch.translated_count} 条，缺译回退 ${batch.fallback_count} 条（回退项已明确标识）`,
       )
       await load()
+      await loadGate()
       setDetail(batch)
     } catch (e) {
       setError((e as Error).message)
+      await loadGate()
     }
   }
 
@@ -75,13 +90,32 @@ export default function ReleasePage() {
               ))}
             </select>
           </label>
-          <button className="btn" onClick={createBatch}>
+          <button className="btn" onClick={createBatch} disabled={gate ? !gate.releasable : false}>
             生成发布批次
           </button>
           <span className="muted">
             批次快照逐键记录原文版本、语境与译文；生成后再改原文不影响该批次，新旧原文不会混入。
           </span>
         </div>
+        {gate && !gate.releasable && (
+          <div className="notice err">
+            <b>界面适配核查门禁拦截（{gate.blocking_positions} 个位置）：</b>
+            这些位置在当前采用稿上既无通过核查也无有效接受，发布只纳已解决或获准接受的问题。
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              {gate.positions.filter((p) => !p.ok).map((p) => (
+                <li key={p.position_id} className="mono">
+                  {p.key} @ {p.location_code}
+                  {p.open_issue_ids.length > 0 && `（问题单 ${p.open_issue_ids.join(', ')}）`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {gate && gate.releasable && (
+          <div className="notice ok">
+            适配核查门禁通过：{gate.total_positions} 个位置均在当前采用稿上通过核查或持有有效接受。
+          </div>
+        )}
         <table>
           <thead>
             <tr>

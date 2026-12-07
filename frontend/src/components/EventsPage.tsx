@@ -19,7 +19,7 @@ export default function EventsPage() {
     <div>
       <div className="page-head">
         <h2>操作审计日志</h2>
-        <span className="hint">录入 / 预填 / 提交 / 退回 / 批准 / 发布全部留痕，可追到人和批次</span>
+        <span className="hint">录入 / 预填 / 提交 / 退回 / 批准 / 适配核查 / 问题办理 / 发布全部留痕，可追到人和批次</span>
       </div>
       {error && <div className="notice err">{error}</div>}
       <div className="panel">

@@ -8,8 +8,9 @@ import ReviewPage from './components/ReviewPage'
 import ReleasePage from './components/ReleasePage'
 import SamplePagesPage from './components/SamplePagesPage'
 import EventsPage from './components/EventsPage'
+import LayoutPage from './layout/LayoutPage'
 
-type NavKey = 'keys' | 'translator' | 'review' | 'release' | 'sample' | 'events'
+type NavKey = 'keys' | 'translator' | 'review' | 'release' | 'sample' | 'layout' | 'events'
 
 const NAV: Array<{ key: NavKey; label: string; roles: Role[] }> = [
   { key: 'keys', label: '产品键编辑', roles: ['pm'] },
@@ -17,6 +18,7 @@ const NAV: Array<{ key: NavKey; label: string; roles: Role[] }> = [
   { key: 'review', label: '审核页面预览', roles: ['reviewer'] },
   { key: 'release', label: '发布管理', roles: ['pm'] },
   { key: 'sample', label: '虚构产品页面', roles: ['pm', 'translator', 'reviewer'] },
+  { key: 'layout', label: '界面适配核查', roles: ['pm', 'translator', 'reviewer'] },
   { key: 'events', label: '操作审计日志', roles: ['pm', 'translator', 'reviewer'] },
 ]
 
@@ -78,6 +80,7 @@ export default function App() {
         {activeNav === 'review' && <ReviewPage />}
         {activeNav === 'release' && <ReleasePage />}
         {activeNav === 'sample' && <SamplePagesPage />}
+        {activeNav === 'layout' && <LayoutPage user={user} />}
         {activeNav === 'events' && <EventsPage />}
       </main>
     </div>

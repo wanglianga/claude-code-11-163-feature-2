@@ -127,3 +127,61 @@ class EventOut(BaseModel):
     target: str
     detail: str
     created_at: str
+
+
+# ---------- 本地化界面适配核查 ----------
+
+class PositionIn(BaseModel):
+    key: str
+    location_code: str
+    location_name: str
+    page_code: str
+    container_width: int = Field(gt=0)
+    max_lines: int = Field(ge=1, le=4)
+    allow_ellipsis: bool = False
+    always_visible: bool = False
+    list_item_count: int = Field(default=1, ge=1, le=200)
+    note: str = ""
+
+
+class PositionUpdateIn(BaseModel):
+    location_name: str | None = None
+    container_width: int | None = Field(default=None, gt=0)
+    max_lines: int | None = Field(default=None, ge=1, le=4)
+    allow_ellipsis: bool | None = None
+    always_visible: bool | None = None
+    list_item_count: int | None = Field(default=None, ge=1, le=200)
+    note: str | None = None
+
+
+class CheckReportIn(BaseModel):
+    position_id: int
+    language: str
+    variables: dict[str, Any] = Field(default_factory=dict)
+    plural_branch: str | None = None
+    rendered_text: str
+    font_mode: str  # actual / mono8
+    viewport_width: int = Field(gt=0)
+    container_width_px: int = Field(gt=0)
+    text_width_px: int = Field(ge=0)
+    line_count: int = Field(ge=1)
+    item_height_px: int = Field(gt=0)
+    presentation: str  # full / wrap / ellipsis
+    clipped: bool = False
+    full_text_focusable: bool = False
+    list_item_count: int | None = Field(default=None, ge=0)
+    visible_item_count: int | None = Field(default=None, ge=0)
+    tooltip_width_px: int | None = Field(default=None, ge=0)
+    tooltip_within_viewport: bool | None = None
+    findings: list[str] = Field(default_factory=list)
+
+
+class CheckBatchIn(BaseModel):
+    checks: list[CheckReportIn]
+
+
+class IssueDecisionIn(BaseModel):
+    action: str  # retranslate / design_change / accept
+    comment: str = ""
+    acceptance_reason: str = ""
+    evidence_note: str = ""

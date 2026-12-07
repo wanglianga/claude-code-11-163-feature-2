@@ -18,7 +18,7 @@ import sys
 import tempfile
 import uuid
 
-SCENARIOS = ("gov", "cross", "context")
+SCENARIOS = ("gov", "cross", "context", "layout")
 
 
 # ---------- 基础工具 ----------
@@ -78,6 +78,91 @@ def review_tr(client, h, tid: int, approve: bool, comment: str = "") -> dict:
 def render(client, h, template, variables=None):
     return client.post("/api/templates/render", headers=h,
                        json={"template": template, "variables": variables or {}})
+
+
+# ---------- 布局适配核查辅助 ----------
+
+def pos_map(client, h):
+    return {(p["key"], p["location_code"]): p for p in
+            client.get("/api/layout/positions", headers=h).json()}
+
+
+def satisfy_layout_gate(client, h, language, variables=None):
+    """对全部设计位置上报一次合规测量，使该语言门禁放行（用于与布局无关的旧场景）。"""
+    params = {"language": language}
+    if variables:
+        params["variables"] = json.dumps(variables)
+    preview = client.get("/api/layout/preview", params=params, headers=h).json()
+    checks = []
+    for it in preview["items"]:
+        text = it["target_text"] if it["target_text"] is not None else (it["source_text"] or "")
+        c = it["constraint"]
+        width = c["container_width"]
+        text_width = len(text) * 8
+        if text_width <= width:
+            presentation, line_count, clipped = "full", 1, False
+        elif c["max_lines"] >= 2:
+            presentation, line_count, clipped = "wrap", min(c["max_lines"], 2), False
+        else:
+            presentation, line_count, clipped = "full", 1, False
+            text_width = width  # 常显单行位：视为设计宽度内放下
+        checks.append({
+            "position_id": it["position_id"],
+            "language": language,
+            "variables": it["variables"],
+            "plural_branch": "other" if isinstance(it["target_template"], dict) else None,
+            "rendered_text": text,
+            "font_mode": "mono8",
+            "viewport_width": 640,
+            "container_width_px": width,
+            "text_width_px": min(text_width, width * line_count),
+            "line_count": line_count,
+            "item_height_px": 64 if line_count == 2 else 32,
+            "presentation": presentation,
+            "clipped": clipped,
+            "full_text_focusable": True,
+            "list_item_count": c["list_item_count"],
+            "visible_item_count": 10 if line_count == 2 else 20,
+            "tooltip_within_viewport": True,
+            "findings": [],
+        })
+    r = client.post("/api/layout/checks", headers=h, json={"checks": checks})
+    check(r.status_code == 200, f"布局核查批量上报失败: {r.text}")
+    gate = client.get(f"/api/layout/gate/{language}", headers=h).json()
+    check(gate["releasable"] is True, f"门禁应放行，实际阻塞 {gate['blocking_positions']}")
+    return gate
+
+
+def mono8_report(position_id, language, text, width, line_count, item_height,
+                 presentation, clipped, *, variables=None, plural_branch=None,
+                 viewport=640, full_focusable=True, list_items=20, visible_items=None,
+                 tooltip_width=None, tooltip_within=None, findings=None,
+                 text_width=None):
+    """按 8px 等宽示意常数构造一次真实测量上报（数值与前端 mono8 协议一致）。"""
+    if text_width is None:
+        text_width = len(text) * 8
+    return {
+        "position_id": position_id,
+        "language": language,
+        "variables": variables or {},
+        "plural_branch": plural_branch,
+        "rendered_text": text,
+        "font_mode": "mono8",
+        "viewport_width": viewport,
+        "container_width_px": width,
+        "text_width_px": text_width,
+        "line_count": line_count,
+        "item_height_px": item_height,
+        "presentation": presentation,
+        "clipped": clipped,
+        "full_text_focusable": full_focusable,
+        "list_item_count": list_items,
+        "visible_item_count": visible_items if visible_items is not None
+        else (640 // item_height),
+        "tooltip_width_px": tooltip_width,
+        "tooltip_within_viewport": tooltip_within,
+        "findings": findings or [],
+    }
 
 
 # ---------- 场景一：治理规则 ----------
@@ -206,10 +291,11 @@ def scenario_gov() -> dict:
     counts["reopened"] += 1
 
     # 8. 发布 B1：只收当前版本已批译稿；缺译回退原文并标识
+    satisfy_layout_gate(c, h_pm, "zh-CN", {"name": "Ada", "amount": "¥20", "count": 3})
     r = c.post("/api/releases", headers=h_pm, json={"language": "zh-CN"})
     check(r.status_code == 201, r.text)
     b1 = r.json()
-    check(b1["total_keys"] == 44, f"应对全部 44 个在用键打包，实际 {b1['total_keys']}")
+    check(b1["total_keys"] == 47, f"应对全部 47 个在用键打包，实际 {b1['total_keys']}")
     b1_reset03 = next(i for i in b1["items"] if i["key"] == "file.reset.03")
     check(not b1_reset03["is_fallback"] and b1_reset03["reviewer"] == "rev",
           "已批译文进包且记录审核人")
@@ -278,6 +364,8 @@ def scenario_gov() -> dict:
                  headers=h_tr, json={"target_template": "x"})
 
     # 13. 第二语言独立：fr-FR 无已审译稿，整包回退原文
+    # 先满足布局门禁：核查针对位置约束，与译稿是否已批准无关
+    satisfy_layout_gate(c, h_pm, "fr-FR", {"name": "Ada", "amount": "¥20", "count": 3})
     fr = c.post("/api/releases", headers=h_pm, json={"language": "fr-FR"}).json()
     check(fr["fallback_count"] == fr["total_keys"] and fr["translated_count"] == 0,
           "fr-FR 不应复用 zh-CN 译文，应全部回退")
@@ -312,8 +400,8 @@ def scenario_cross() -> dict:
     check(r.status_code == 200, r.text)
     pre = r.json()
     check(pre["suggested"] == 38, f"跨语境应预填 38 键，实际 {pre['suggested']}")
-    check(pre["skipped_already_filled"] == 4,
-          "4 个占位符/复数演示键没有同原文已审来源；2 个已审键不在空键目标集合内")
+    check(pre["skipped_already_filled"] == 1,
+          "唯一无匹配来源的空键是复数 promo.bonus_count；布局演示 6 键已有已审译文不在目标集合")
     counts["suggestions"] = 38
     targets = {s["target_key"]: s for s in pre["suggestions"]}
     promo_saves = [k for k in targets if k.startswith("promo.save.")]
@@ -354,10 +442,11 @@ def scenario_cross() -> dict:
         review_tr(c, h_rev, tm[k]["id"], True, "页面样例确认语境无误")
         counts["approved"] += 1
 
-    # 发布：40 个核心键全部已批，4 个演示键缺译回退
+    # 发布：40 个核心键 + 6 个布局演示键已批（46），仅 bonus_count 缺译回退
+    satisfy_layout_gate(c, h_pm, "zh-CN", {"name": "Ada", "amount": "¥20", "count": 3})
     batch = c.post("/api/releases", headers=h_pm, json={"language": "zh-CN"}).json()
-    check(batch["translated_count"] == 40 and batch["fallback_count"] == 4,
-          f"核心 40 键应全部进包，实际 {batch['translated_count']}")
+    check(batch["translated_count"] == 46 and batch["fallback_count"] == 1,
+          f"46 键进包、bonus_count 回退，实际 {batch['translated_count']}/{batch['fallback_count']}")
     promo = c.get("/api/sample-pages/promo", params={"batch_id": batch["id"],
                   "variables": json.dumps({"name": "Ada", "amount": "¥20", "count": 1})},
                   headers=h_pm).json()
@@ -428,8 +517,9 @@ def scenario_context() -> dict:
                   "跨页面同译短句经人工录入并在本页样例确认")
         counts["approved"] += 1
 
+    satisfy_layout_gate(c, h_pm, "zh-CN", {"name": "Ada", "amount": "¥20", "count": 3})
     batch = c.post("/api/releases", headers=h_pm, json={"language": "zh-CN"}).json()
-    check(batch["translated_count"] == 40 and batch["fallback_count"] == 4,
+    check(batch["translated_count"] == 46 and batch["fallback_count"] == 1,
           "语境限定流程完成后同样应交付 40 个核心译文")
     promo = c.get("/api/sample-pages/promo",
                   params={"batch_id": batch["id"],
@@ -439,6 +529,307 @@ def scenario_context() -> dict:
           "促销 Save=节省")
     check(all(i["text"] == "重置" for i in promo["items"] if ".reset." in i["key"]),
           "促销 Reset=重置")
+    return counts
+
+
+# ---------- 场景四：本地化界面适配核查 ----------
+
+def scenario_layout() -> dict:
+    from fastapi.testclient import TestClient
+    from app.main import app, SESSIONS
+    from app.seed import seed
+
+    seed()
+    SESSIONS.clear()
+    c = TestClient(app)
+    h_pm = login(c, "pm", "pm123")
+    h_tr = login(c, "trans", "trans123")
+    h_rev = login(c, "rev", "rev123")
+    counts = {"issues_opened": 0, "issues_resolved": 0, "blocked": 0, "accepted": 0}
+
+    # 1. 种子位置：11 个；同一键的宽/窄位置成对存在，逐位置独立
+    positions = c.get("/api/layout/positions", headers=h_pm).json()
+    check(len(positions) == 11, f"种子应登记 11 个设计位置，实际 {len(positions)}")
+    pm = pos_map(c, h_pm)
+    narrow = pm[("file.sidebar_label", "sidebar-nav")]
+    wide = pm[("file.sidebar_label", "main-toolbar")]
+    check(narrow["container_width"] == 80 and narrow["max_lines"] == 2
+          and narrow["list_item_count"] == 20, "窄位 80px / 两行 / 20 项")
+    check(wide["container_width"] == 240 and wide["max_lines"] == 1, "宽位 240px / 单行")
+    err_narrow = pm[("file.upload_error", "error-banner-narrow")]
+    check(err_narrow["always_visible"] is True, "错误说明位置必须常显")
+
+    # 2. 权限与约束自相矛盾的登记被阻断
+    expect_error(c, "post", "/api/layout/positions", 403, "产品经理", headers=h_tr,
+                 json={"key": "file.sidebar_label", "location_code": "x", "location_name": "x",
+                       "page_code": "file", "container_width": 80, "max_lines": 1})
+    expect_error(c, "post", "/api/layout/positions", 422, "不允许省略", headers=h_pm,
+                 json={"key": "file.upload_error", "location_code": "bad", "location_name": "矛盾位",
+                       "page_code": "file", "container_width": 80, "max_lines": 1,
+                       "allow_ellipsis": True, "always_visible": True})
+    expect_error(c, "post", "/api/layout/positions", 409, "已登记", headers=h_pm,
+                 json={"key": "file.sidebar_label", "location_code": "sidebar-nav",
+                       "location_name": "重复登记", "page_code": "file",
+                       "container_width": 80, "max_lines": 2})
+    counts["blocked"] += 3
+
+    # 3. 新建 18 字符标签键（与题给常数一致），分别登记换行窄位与省略窄位
+    r = c.post("/api/keys", headers=h_pm, json={
+        "key": "test.long_label", "page_code": "file", "context_tag": "file-page",
+        "description": "适配核查专用 18 字符标签", "sample_data": {},
+        "source_template": "Review saved files"})  # 恰好 18 字符
+    check(r.status_code == 201, r.text)
+    label18 = "Review saved files"
+    check(len(label18) == 18, "题给标签必须是 18 字符")
+    r = c.post("/api/layout/positions", headers=h_pm, json={
+        "key": "test.long_label", "location_code": "narrow-wrap", "location_name": "换行窄位",
+        "page_code": "file", "container_width": 80, "max_lines": 2,
+        "allow_ellipsis": False, "list_item_count": 20})
+    check(r.status_code == 201, r.text)
+    wrap_pos = r.json()
+    r = c.post("/api/layout/positions", headers=h_pm, json={
+        "key": "test.long_label", "location_code": "narrow-ellipsis", "location_name": "省略窄位",
+        "page_code": "file", "container_width": 80, "max_lines": 1,
+        "allow_ellipsis": True, "list_item_count": 20})
+    check(r.status_code == 201, r.text)
+    ell_pos = r.json()
+
+    # 4. 8px 等宽示意：18 字 ×8 = 144px。换行协议两行可见全文、每项 64px、同屏 10 项
+    rep = mono8_report(wrap_pos["id"], "zh-CN", label18, 80, 2, 64, "wrap", False,
+                       list_items=20, visible_items=10, text_width=144)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.status_code == 200, r.text)
+    chk = r.json()["checks"][0]
+    check(chk["passed"] is True and chk["line_count"] == 2 and chk["item_height_px"] == 64,
+          "两行换行：全文可见、每项 64px")
+    check(chk["viewport_width"] == 640 and chk["container_width_px"] == 80, "视口 640 / 容器 80")
+
+    # 5. 单行省略协议：前 9 字+省略号共 80px、每项 32px、同屏 20 项，全文可键盘聚焦
+    rep = mono8_report(ell_pos["id"], "zh-CN", label18[:9] + "…", 80, 1, 32, "ellipsis", True,
+                       list_items=20, visible_items=20, text_width=144,
+                       tooltip_width=200, tooltip_within=True)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"] is True, "允许省略且全文可聚焦时应通过")
+    # 全文不可聚焦 → 必须开问题单
+    rep_bad = mono8_report(ell_pos["id"], "zh-CN", label18[:9] + "…", 80, 1, 32, "ellipsis", True,
+                           list_items=20, visible_items=20, text_width=144,
+                           full_focusable=False)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep_bad]})
+    check(r.json()["checks"][0]["passed"] is False and len(r.json()["issue_ids"]) == 1,
+          "省略后全文不能键盘聚焦必须开问题单")
+    focus_issue = r.json()["issue_ids"][0]
+    counts["issues_opened"] += 1
+
+    # 6. 常显错误文本过长：不许省略，超长即问题单（两种越界都拦截）
+    rep = mono8_report(err_narrow["id"], "zh-CN",
+                       "文件 Ada 上传失败：超出允许大小，请压缩后重新上传",
+                       80, 1, 32, "ellipsis", True, variables={"name": "Ada"})
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"] is False, "常显内容采用省略协议必须判越界")
+    issue = c.get("/api/layout/issues", params={"status": "open"}, headers=h_pm).json()
+    check(any("常显" in i["reason"] for i in issue), "问题说明须指出常显内容禁止省略")
+    counts["issues_opened"] += 1
+    rep = mono8_report(err_narrow["id"], "zh-CN",
+                       "文件 Maximiliana 上传失败：超出允许大小，请压缩后重新上传",
+                       80, 3, 96, "wrap", False, variables={"name": "Maximiliana"})
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"] is False, "换行后实际 3 行超过允许 2 行也要开单")
+    counts["issues_opened"] += 1
+
+    # 7. 提示框越视口
+    rep = mono8_report(ell_pos["id"], "zh-CN", label18[:9] + "…", 80, 1, 32, "ellipsis", True,
+                       list_items=20, visible_items=20, text_width=144,
+                       tooltip_width=700, tooltip_within=False)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(not r.json()["checks"][0]["passed"], "提示框越视口判越界")
+    check(any("视口" in f for f in r.json()["checks"][0]["findings"]), "越界说明含视口")
+    counts["issues_opened"] += 1
+
+    # 8. 宽位通过不能证明窄位：宽位 240px 下单行全显 144px 通过，窄位仍阻塞
+    rep = mono8_report(wide["id"], "zh-CN", label18, 240, 1, 32, "full", False, text_width=144)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"], "宽位 240px 可全显 18 字标签")
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    gwide = next(p for p in gate["positions"] if p["position_id"] == wide["id"])
+    gnarrow_ell = next(p for p in gate["positions"] if p["position_id"] == ell_pos["id"])
+    check(gwide["ok"] is True and gnarrow_ell["ok"] is False,
+          "宽位通过不得让同键窄位自动通过")
+
+    # 9. 错误宽度的测量不能冒充窄位核查：在 240px 下测“通过”，80px 位置门禁仍阻塞
+    rep = mono8_report(ell_pos["id"], "zh-CN", label18, 240, 1, 32, "full", False, text_width=144)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"] is True, "测量本身在 240px 下通过")
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    gnarrow_ell = next(p for p in gate["positions"] if p["position_id"] == ell_pos["id"])
+    check(gnarrow_ell["ok"] is False, "容器宽度与设计宽度不符的通过核查不能解锁窄位门禁")
+
+    # 10. 发布先被门禁拦截
+    expect_error(c, "post", "/api/releases", 409, "界面适配核查门禁拦截",
+                 headers=h_pm, json={"language": "zh-CN"})
+    counts["blocked"] += 1
+
+    # 11. 问题办理路径一：改译。译者先缩短译稿，审核人决定改译后重新核查通过
+    tm = tr_map(c, h_tr, "zh-CN")
+    label_tid = tm["test.long_label"]["id"]
+    issue_id = c.get("/api/layout/issues", params={"status": "open"}, headers=h_rev).json()
+    target_issue = next(i for i in issue_id if i["position_id"] == ell_pos["id"])
+    expect_error(c, "post", f"/api/layout/issues/{target_issue['id']}/decision", 403, "审核人",
+                 headers=h_tr, json={"action": "retranslate"})
+    r = c.post(f"/api/layout/issues/{target_issue['id']}/decision", headers=h_rev,
+               json={"action": "retranslate", "comment": "请提供更短等义译稿"})
+    check(r.status_code == 200 and r.json()["status"] == "retranslate", r.text)
+    save_draft(c, h_tr, label_tid, "已存文件")  # 4 字 ×8 = 32px
+    submit_tr(c, h_tr, label_tid)
+    review_tr(c, h_rev, label_tid, True, "短译稿等义，窄位复测")
+    rep = mono8_report(ell_pos["id"], "zh-CN", "已存文件", 80, 1, 32, "full", False,
+                       text_width=32)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"], "改短后窄位单行全显")
+    remaining = {i["id"]: i["status"] for i in
+                 c.get("/api/layout/issues", headers=h_pm).json()}
+    check(remaining.get(target_issue["id"]) == "resolved", "改译后重核通过，问题单关闭")
+    counts["issues_resolved"] += 1
+
+    # 12. 路径二：设计调整。PM 把常显错误窄位放宽到 240px，约束版本 +1，其他位置不受影响
+    open_err_issues = [i for i in c.get("/api/layout/issues", params={"status": "open"},
+                                        headers=h_pm).json()
+                       if i["position_id"] == err_narrow["id"]]
+    check(len(open_err_issues) >= 2, "步骤 6 应在不同变量集下各开一个问题单")
+    for iss in open_err_issues:
+        c.post(f"/api/layout/issues/{iss['id']}/decision", headers=h_rev,
+               json={"action": "design_change", "comment": "错误条需要更宽容器"})
+    r = c.patch(f"/api/layout/positions/{err_narrow['id']}", headers=h_pm,
+                json={"container_width": 240})
+    check(r.status_code == 200 and r.json()["constraint_revision"] == 2, r.text)
+    pm2 = pos_map(c, h_pm)
+    check(pm2[("file.sidebar_label", "sidebar-nav")]["constraint_revision"] == 1,
+          "一个位置的约束调整不得改动同键或其他位置的约束版本")
+    # 放宽后对每个变量集分别实测（不同指纹各自闭环，不能用短姓名核查冒充长姓名）
+    for name, text in (("Ada", "文件 Ada 上传失败：超出允许大小，请压缩后重新上传"),
+                       ("Maximiliana", "文件 Maximiliana 上传失败：超出允许大小，请压缩后重新上传")):
+        rep = mono8_report(err_narrow["id"], "zh-CN", text, 240, 2, 64, "wrap", False,
+                           variables={"name": name}, text_width=len(text) * 8)
+        r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+        check(r.json()["checks"][0]["passed"], f"放宽后 {name} 变量集两行内全文可见")
+    statuses = {i["id"]: i["status"] for i in c.get("/api/layout/issues", headers=h_pm).json()}
+    check(all(statuses.get(i["id"]) == "resolved" for i in open_err_issues),
+          "设计调整后各变量集重核通过，问题单全部关闭")
+    counts["issues_resolved"] += len(open_err_issues)
+
+    # 13. 路径三：有范围接受。理由/证据缺一即阻断；接受只对本位置本指纹有效
+    rep = mono8_report(wrap_pos["id"], "zh-CN", label18, 80, 2, 64, "wrap", False,
+                       list_items=20, visible_items=10, text_width=144)
+    c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})  # 先保证基线干净
+    # 制造一个越界：把译稿改长
+    save_draft(c, h_tr, label_tid, "查看全部已经保存的文件")  # 10 字 ×8=80 边界外两行仍可，换更长
+    save_draft(c, h_tr, label_tid, "请查看全部已经保存好了的文件清单")  # 15 字 120px，两行 160 容量内？改用三行
+    rep = mono8_report(wrap_pos["id"], "zh-CN", "请查看全部已经保存好了的文件清单",
+                       80, 3, 96, "wrap", False, text_width=120)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    accept_issue = r.json()["issue_ids"][0]
+    expect_error(c, "post", f"/api/layout/issues/{accept_issue}/decision", 422, "接受理由",
+                 headers=h_rev, json={"action": "accept", "acceptance_reason": "",
+                                      "evidence_note": "x"})
+    expect_error(c, "post", f"/api/layout/issues/{accept_issue}/decision", 422, "截图",
+                 headers=h_rev, json={"action": "accept", "acceptance_reason": "三期改版统一处理",
+                                      "evidence_note": ""})
+    r = c.post(f"/api/layout/issues/{accept_issue}/decision", headers=h_rev, json={
+        "action": "accept", "acceptance_reason": "三期导航改版前临时接受，仅本窄位本稿有效",
+        "evidence_note": "截图 mono8/80px/640视口/2026-12-07；可复现参数 font_mode=mono8 width=80"})
+    check(r.status_code == 200 and r.json()["status"] == "accepted", r.text)
+    counts["accepted"] += 1
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    gwrap = next(p for p in gate["positions"] if p["position_id"] == wrap_pos["id"])
+    check(gwrap["ok"] is True and gwrap["accepted_current"] == 1, "有效接受可满足门禁")
+    # 译稿再变 → 指纹漂移，接受不继承，问题单自动重开，旧截图失效
+    save_draft(c, h_tr, label_tid, "查看已保存文件清单")
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    gwrap = next(p for p in gate["positions"] if p["position_id"] == wrap_pos["id"])
+    check(gwrap["ok"] is False, "指纹变化后旧接受不得继续放行")
+    reopened = next(i for i in c.get("/api/layout/issues", headers=h_pm).json()
+                    if i["id"] == accept_issue)
+    check(reopened["status"] == "open" and reopened["is_current"] is True,
+          "接受过的问题单在内容变化后自动重开")
+    # 重新核查通过关闭
+    rep = mono8_report(wrap_pos["id"], "zh-CN", "查看已保存文件清单", 80, 2, 64, "wrap",
+                       False, text_width=80, list_items=20, visible_items=10)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    check(r.json()["checks"][0]["passed"], "9 字 72px 两行内通过")
+    counts["issues_resolved"] += 1
+
+    # 14. 变量换长姓名、复数分支切换都产生新指纹，不能只按模板字数判断
+    welcome_narrow = pm[("file.welcome", "sidebar-greeting")]
+    rep_short = mono8_report(welcome_narrow["id"], "zh-CN", "欢迎回来，Ada", 80, 2, 64,
+                             "wrap", False, variables={"name": "Ada"}, text_width=56)
+    c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep_short]})
+    rep_long = mono8_report(welcome_narrow["id"], "zh-CN", "欢迎回来，Maximiliana", 80, 3, 96,
+                            "wrap", False, variables={"name": "Maximiliana"}, text_width=120)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep_long]})
+    check(r.json()["checks"][0]["passed"] is False, "长姓名变量下同一模板也要重新判越界")
+    long_issue = r.json()["issue_ids"][0]
+    counts["issues_opened"] += 1
+    # 闭环：审核人决定改译 → 译者改短等义译稿 → 长姓名变量集下复测通过，问题单关闭
+    c.post(f"/api/layout/issues/{long_issue}/decision", headers=h_rev,
+           json={"action": "retranslate", "comment": "侧栏位需要更短的等义问候"})
+    welcome_tid = tm["file.welcome"]["id"]
+    save_draft(c, h_tr, welcome_tid, "你好，{name}")
+    submit_tr(c, h_tr, welcome_tid)
+    review_tr(c, h_rev, welcome_tid, True, "短译稿等义，长姓名复测")
+    rep_long2 = mono8_report(welcome_narrow["id"], "zh-CN", "你好，Maximiliana", 80, 2, 64,
+                             "wrap", False, variables={"name": "Maximiliana"}, text_width=112)
+    r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep_long2]})
+    check(r.json()["checks"][0]["passed"], "改短后长姓名两行内可见")
+    check(all(i["status"] != "open" for i in c.get("/api/layout/issues", headers=h_pm).json()
+              if i["id"] == long_issue), "长姓名问题单已关闭")
+    counts["issues_resolved"] += 1
+    count_pos = pm[("file.item_count", "sidebar-count")]
+    for branch, text, cnt in (("one", "Ada，你有 1 个文件", 1),
+                              ("other", "Ada，你有 5 个文件", 5)):
+        rep = mono8_report(count_pos["id"], "zh-CN", text, 80, 1, 32, "ellipsis", False,
+                           variables={"name": "Ada", "count": cnt}, plural_branch=branch,
+                           text_width=len(text) * 8)
+        r = c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+        check(r.status_code == 200, f"复数分支 {branch} 上报失败: {r.text}")
+    branches = {chk["plural_branch"]: chk["content_hash"]
+                for chk in c.get("/api/layout/checks", params={"position_id": count_pos["id"]},
+                                 headers=h_pm).json()}
+    check(branches["one"] != branches["other"], "one/other 分支指纹必须不同，须分别核查")
+
+    # 15. 修稿后旧截图误作已验证：原文改版使历史核查 is_current=false
+    hist = c.get("/api/layout/checks", params={"position_id": wrap_pos["id"]},
+                 headers=h_pm).json()
+    check(any(chk["is_current"] is True for chk in hist), "改版前应存在现行核查")
+    key_id = tm["test.long_label"]["key_id"]
+    c.patch(f"/api/keys/{key_id}", headers=h_pm, json={"source_template": "Review saved files now"})
+    hist = c.get("/api/layout/checks", params={"position_id": wrap_pos["id"]},
+                 headers=h_pm).json()
+    check(all(chk["is_current"] is False for chk in hist),
+          "原文改版后旧核查/旧截图全部不再现行，不得当作已验证")
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    gwrap_gate = next(p for p in gate["positions"] if p["position_id"] == wrap_pos["id"])
+    check(gwrap_gate["ok"] is False, "改版后即使曾经通过也要重新核查")
+    # 按新原文重译并在原位置复测，恢复门禁
+    new_tid = tr_map(c, h_tr, "zh-CN")["test.long_label"]["id"]
+    save_draft(c, h_tr, new_tid, "查看已存文件")
+    submit_tr(c, h_tr, new_tid)
+    review_tr(c, h_rev, new_tid, True, "按新原文重审")
+    rep = mono8_report(wrap_pos["id"], "zh-CN", "查看已存文件", 80, 2, 64, "wrap",
+                       False, text_width=48, list_items=20, visible_items=10)
+    c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+    rep = mono8_report(ell_pos["id"], "zh-CN", "查看已存文件", 80, 1, 32, "full",
+                       False, text_width=48)
+    c.post("/api/layout/checks", headers=h_pm, json={"checks": [rep]})
+
+    # 16. 收尾：把剩余位置全部按当前采用稿实测通过，门禁放行，发布成功
+    satisfy_layout_gate(c, h_pm, "zh-CN", {"name": "Ada", "amount": "¥20", "count": 3})
+    gate = c.get("/api/layout/gate/zh-CN", headers=h_pm).json()
+    check(gate["releasable"] is True, f"全部位置处置完毕应可发布，剩余阻塞 {gate['blocking_positions']}")
+    rel = c.post("/api/releases", headers=h_pm, json={"language": "zh-CN"})
+    check(rel.status_code == 201, rel.text)
+    rel_body = rel.json()
+    check(rel_body["total_keys"] >= 47, "发布成功：门禁只放行当前采用稿上问题已解决或获准接受的位置")
+    check(rel_body["translated_count"] + rel_body["fallback_count"] == rel_body["total_keys"],
+          "每个键要么进译文要么明确回退，不遗漏")
     return counts
 
 

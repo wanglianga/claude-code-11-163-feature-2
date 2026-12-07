@@ -203,3 +203,121 @@ class ReleaseItem(Base):
     reviewer: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     batch: Mapped[ReleaseBatch] = relationship(back_populates="items")
+
+
+# ---------- 本地化界面适配核查 ----------
+#
+# 一个消息键可出现在多个“设计位置”（如同一标签在宽主区和手机窄侧栏）。
+# 核查逐位置进行：不能拿最宽位置的截图证明窄位置也通过。
+# 呈现协议由实现者统一选定一套，生成器/运行页只采用该协议；
+# 位置只声明约束（宽度、行数、可否省略、是否常显），超出约束即开问题单。
+
+
+class LayoutPosition(Base):
+    """设计人员登记的消息键使用位置及其布局约束。"""
+
+    __tablename__ = "layout_positions"
+    __table_args__ = (
+        UniqueConstraint("key_id", "location_code", name="uq_layout_position_key_location"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"), index=True)
+    # 同一键可登记多个位置；location_code 在键内唯一（如 sidebar-nav / main-heading）。
+    location_code: Mapped[str] = mapped_column(String(64))
+    location_name: Mapped[str] = mapped_column(String(128))
+    page_code: Mapped[str] = mapped_column(String(64), index=True)
+    container_width: Mapped[int] = mapped_column(Integer)  # 设计容器宽度（CSS 像素）
+    max_lines: Mapped[int] = mapped_column(Integer)  # 允许行数：1 或 2
+    allow_ellipsis: Mapped[bool] = mapped_column(Boolean, default=False)  # 是否允许单行省略
+    # 常显内容（错误说明、金额单位等）不许省略：即使 allow_ellipsis=True 也禁止。
+    always_visible: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 该位置在产品里以多少项的列表呈现（手机侧栏导航 20 项；普通位置 1 项）。
+    list_item_count: Mapped[int] = mapped_column(Integer, default=1)
+    note: Mapped[str] = mapped_column(Text, default="")
+    # 位置约束版本：设计调整该位置约束即 +1，该位置全部核查记录与问题单状态随之失效需重核；
+    # 不影响同键其他位置已确认结论。
+    constraint_revision: Mapped[int] = mapped_column(Integer, default=1)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    message_key: Mapped[MessageKey] = relationship()
+    checks: Mapped[list["LayoutCheck"]] = relationship(
+        back_populates="position", cascade="all, delete-orphan"
+    )
+    issues: Mapped[list["LayoutIssue"]] = relationship(
+        back_populates="position", cascade="all, delete-orphan"
+    )
+
+
+class LayoutCheck(Base):
+    """逐位置×语言的一次实际渲染核查记录（测量值来自真实 DOM，由运行页上报）。"""
+
+    __tablename__ = "layout_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    position_id: Mapped[int] = mapped_column(ForeignKey("layout_positions.id"), index=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    # 核查时实际采用的变量（含长姓名等覆盖值），复数键记录 count 与命中的分支。
+    variables_json: Mapped[str] = mapped_column(Text, default="{}")
+    plural_branch: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    rendered_text: Mapped[str] = mapped_column(Text)
+    # 内容指纹：译稿模板 + 原文版本 + 示例变量 + 位置约束版本。
+    # 任一项变化，本记录即不再代表当前状态（stale），需重新核查，旧截图不得当作已验证。
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    source_revision: Mapped[int] = mapped_column(Integer)
+    constraint_revision: Mapped[int] = mapped_column(Integer)
+    # 运行页真实 DOM 测量值（像素）；font_mode=mono8 时与 8px 等宽示意常数对应。
+    font_mode: Mapped[str] = mapped_column(String(16), default="actual")  # actual / mono8
+    viewport_width: Mapped[int] = mapped_column(Integer)
+    container_width_px: Mapped[int] = mapped_column(Integer)
+    text_width_px: Mapped[int] = mapped_column(Integer)
+    line_count: Mapped[int] = mapped_column(Integer)
+    item_height_px: Mapped[int] = mapped_column(Integer)
+    # 实际呈现：wrap（两行换行）/ ellipsis（单行省略）/ full（单行全显）。
+    presentation: Mapped[str] = mapped_column(String(16))
+    clipped: Mapped[bool] = mapped_column(Boolean, default=False)  # 是否发生省略/裁切
+    passed: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # 越界详情（如提示框超出视口、常显内容被省略），人类可读。
+    findings_json: Mapped[str] = mapped_column(Text, default="[]")
+    checked_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+    position: Mapped[LayoutPosition] = relationship(back_populates="checks")
+
+
+class LayoutIssue(Base):
+    """适配问题单：引用语言、消息键、位置及当时原文/译文采用稿，逐位置独立，不串结论。"""
+
+    __tablename__ = "layout_issues"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    position_id: Mapped[int] = mapped_column(ForeignKey("layout_positions.id"), index=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    key: Mapped[str] = mapped_column(String(128))
+    location_code: Mapped[str] = mapped_column(String(64))
+    location_name: Mapped[str] = mapped_column(String(128))
+    # 开单时冻结的采用稿与约束，保证问题单始终引用“当时原文译文采用稿”。
+    source_revision: Mapped[int] = mapped_column(Integer)
+    source_template: Mapped[str] = mapped_column(Text)
+    target_template: Mapped[str] = mapped_column(Text)
+    constraint_revision: Mapped[int] = mapped_column(Integer)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    reason: Mapped[str] = mapped_column(Text)
+    measurement_json: Mapped[str] = mapped_column(Text, default="{}")
+    # open（待办）/ retranslate（审核人选择改译，等译者改稿后重核）
+    # / design_change（等设计调整约束后重核）/ accepted（有范围接受）/ resolved（重核通过）
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    # 有范围接受：必须留理由 + 实际截图说明或可复现参数；接受只对本位置本指纹有效，
+    # 不会让同键另一位置自动通过。
+    acceptance_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    position: Mapped[LayoutPosition] = relationship(back_populates="issues")
